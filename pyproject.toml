@@ -17,7 +17,7 @@ dependencies = [
     "dask==2026.6.0",
     "distributed==2026.6.0",
     "flatten_json==0.1.14",
-    "fishspot @ git+https://github.com/cgoina/fishspot.git@f2a752d",
+    "fishspot @ git+https://github.com/cgoina/fishspot.git@6e482ee",
     "h5py>=3.15.1",
     "morphsnakes>=2.0.0",
     "numcodecs>=0.16.5",

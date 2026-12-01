@@ -21,8 +21,7 @@ import bigstream.tools.main_local_align_pipeline as cli
 
 from bigstream.alignment_config import (get_alignment_passes,
                                         load_align_config)
-from bigstream.distributed_align import (default_blend_ramp_from_config,
-                                         default_pass_geometry_from_config)
+from bigstream.configure_bigstream import get_default_config_attr
 from bigstream.image_data import ImageData
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
@@ -554,7 +553,13 @@ def test_help_hides_the_unsupported_options(capsys):
 def _geometry_for(tmp_path, user_config):
     path = tmp_path / 'c.yml'
     path.write_text(yaml.safe_dump(user_config))
-    return default_pass_geometry_from_config(load_align_config(str(path)))
+    config = load_align_config(str(path))
+    return (get_default_config_attr(config, 'processing_size', 'local_align',
+                                    attr_aliases=('block_size',)),
+            get_default_config_attr(config, 'processing_halo_factor',
+                                    'local_align',
+                                    attr_aliases=('block_overlap',
+                                                  'overlap_factor')))
 
 
 def test_bundled_defaults_supply_the_pass_geometry(tmp_path):
@@ -593,13 +598,15 @@ def test_bundled_defaults_leave_the_blend_ramp_unset(tmp_path):
     """
     path = tmp_path / 'c.yml'
     path.write_text(yaml.safe_dump({}))
-    assert default_blend_ramp_from_config(load_align_config(str(path))) is None
+    assert get_default_config_attr(load_align_config(str(path)),
+                                   'blend_ramp', 'local_align') is None
 
 
 def test_configured_blend_ramp_survives_the_default_merge(tmp_path):
     path = tmp_path / 'c.yml'
     path.write_text(yaml.safe_dump({'local_align': {'blend_ramp': 'cosine'}}))
-    assert (default_blend_ramp_from_config(load_align_config(str(path)))
+    assert (get_default_config_attr(load_align_config(str(path)),
+                                   'blend_ramp', 'local_align')
             == 'cosine')
 
 

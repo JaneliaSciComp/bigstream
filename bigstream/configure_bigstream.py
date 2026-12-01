@@ -44,6 +44,33 @@ def set_cpu_resources(cpu_cores:int, threads_per_cpu=1):
     return cpus
 
 
+def first_not_none(*values):
+    for v in values:
+        if v is not None:
+            return v
+    return None
+
+
+def get_default_config_attr(config, attr_name, context, attr_aliases=()):
+    """
+    The top level `attr_name` of the `context` section of a bigstream config
+    (e.g. `blend_ramp` or `min_mov_block_overlap` under `local_align`), for
+    passes that do not set their own.
+
+    `attr_aliases` are other spellings of the same attribute; they are only
+    consulted, in order, when `attr_name` itself is unset, so `attr_name`
+    wins if several are present.
+
+    Returns the configured value unvalidated, or `None` when the context
+    section or every spelling is missing - the consumer is where an invalid
+    value is refused, so a pass that overrides it never has to care what the
+    default was.
+    """
+    context_config = config.get(context) or {}
+    return first_not_none(*(context_config.get(name)
+                            for name in (attr_name, *attr_aliases)))
+
+
 default_bigstream_config_str="""
 spot_detection: &spot_detection_args
   blob_method: 'log'
@@ -171,6 +198,13 @@ local_align:
   # safe. Blocks that land in a shared chunk are simply serialized.
   block_size: [128, 128, 128]
   block_overlap: 0.5
+
+  # Fewest voxels, per axis (a scalar or a zyx list), that a block's moving
+  # image crop must cover for its alignment to be attempted. A block near
+  # the edge of the moving volume can map to a sliver a few voxels thick;
+  # handing that to elastix crashes the worker (segfault), so the block is
+  # skipped instead and gets an identity transform. Default: 16.
+  # min_mov_block_overlap: 16
 
   # Several passes over the volume, each on its own block lattice, each
   # fitting only the residual its predecessors left, composed at the end.

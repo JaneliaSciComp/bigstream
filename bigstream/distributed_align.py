@@ -17,9 +17,6 @@ methods implemented in this module:
                                       `bigstream.alignment_config` for
                                       building them, directly or from a
                                       config
-    default_pass_geometry_from_config the top level block geometry the
-                                      passes inherit
-    default_blend_ramp_from_config    the top level blend ramp they inherit
     MAX_WRITE_LOCKS                   default write lock budget,
                                       re-exported from
                                       `bigstream.distributed_io_utility`,
@@ -77,7 +74,7 @@ import bigstream.utility as ut
 
 from .align import alignment_pipeline, _phys_roi_to_voxel
 from .align_constraints import DEFAULT_K, blend_safe_displacement_bound
-from .alignment_config import AlignmentPass, first_not_none, blend_halo
+from .alignment_config import AlignmentPass, blend_halo
 from .blend_ramp import (DEFAULT_BLEND_RAMP, blend_ramp_weights,
                          ramp_gradient_gain)
 from .diagnostics import (deform_field_diagnostics,
@@ -99,6 +96,9 @@ from .distutils import ThrottledArraySliceReader
 from .image_data import (ImageData, as_image_data)
 from .transform import apply_transform_to_coordinates
 
+# Minimum number of voxels, along every axis, that the moving block must
+# overlap the moving image for a block alignment to be attempted.
+MIN_MOV_BLOCK_OVERLAP_VOXELS = 16
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +166,7 @@ def blockwise_alignment_pipeline(
     max_cluster_jobs=0,
     max_write_locks=MAX_WRITE_LOCKS,
     rebalance_for_missing_neighbors=True,
+    min_mov_block_overlap=None,
     displacement_diagnostics=None,
     error_if_displacement_check_fails=False,
     start_pass=1,
@@ -255,6 +256,14 @@ def blockwise_alignment_pipeline(
 
         An in-memory output has no write unit, so it is locked per
         overlapping block instead and this has no effect.
+
+    min_mov_block_overlap : int or sequence of int (default: None)
+        Fewest voxels, per axis, that a block's moving image crop must cover
+        for the block to be aligned. A thinner crop (a sliver at the edge of
+        the moving volume) crashes elastix, so the block is skipped and gets
+        an identity transform. None means `MIN_MOV_BLOCK_OVERLAP_VOXELS`
+        (16). Set it with `min_mov_block_overlap` under `local_align:` in
+        the config yaml.
 
     displacement_diagnostics : DisplacementDiagnostics or str (default: None)
         When to sweep a whole assembled field for jacobian/folding
@@ -398,6 +407,7 @@ def blockwise_alignment_pipeline(
             max_cluster_jobs=max_cluster_jobs,
             max_write_locks=max_write_locks,
             rebalance_for_missing_neighbors=rebalance_for_missing_neighbors,
+            min_mov_block_overlap=min_mov_block_overlap,
             run_displacement_diagnostics=per_pass_diagnostics,
             error_if_displacement_check_fails=error_if_displacement_check_fails,
             stage_block_writes=stage_writes,
@@ -476,6 +486,7 @@ def _run_alignment_pass(alignment_pass,
                         max_concurrent_reads=0,
                         max_cluster_jobs=0,
                         rebalance_for_missing_neighbors=True,
+                        min_mov_block_overlap=None,
                         run_displacement_diagnostics=False,
                         error_if_displacement_check_fails=False,
                         max_write_locks=MAX_WRITE_LOCKS,
@@ -583,6 +594,7 @@ def _run_alignment_pass(alignment_pass,
             mov_mask=mov_mask_image,
             fix_block_reader=ThrottledArraySliceReader(max_concurrent_reads),
             mov_block_reader=ThrottledArraySliceReader(max_concurrent_reads),
+            min_mov_block_overlap=min_mov_block_overlap,
             pass_label=label,
         )
         return _align_block(read,
@@ -1211,6 +1223,7 @@ def _read_blocks_for_processing(blocks_info,
                                 fix_block_reader=ThrottledArraySliceReader(),
                                 mov_block_reader=ThrottledArraySliceReader(),
                                 mask_reader=ThrottledArraySliceReader(),
+                                min_mov_block_overlap=None,
                                 pass_label=''):
     # blocks_info is a tuple containing the fields below 
     # and the extract method knows to get the coords of the block to be read
@@ -1228,12 +1241,23 @@ def _read_blocks_for_processing(blocks_info,
     fix_block = _read_imagedata_block(blocks_info[1], fix, fix_block_reader)
 
     mov_block_coords = blocks_info[3]
+    min_overlap = _min_overlap_per_axis(min_mov_block_overlap,
+                                        len(blocks_info[1]))
     if (mov_block_coords is None
             or any(s.stop <= 0 for s in mov_block_coords)
             or any(s.stop <= s.start for s in mov_block_coords)):
         logger.info('Moving block corresponding to '
                     f'{_get_block_name(pass_label, blocks_info[0])} '
                     'is out of range')
+        mov_block = None
+    elif any(s.stop - s.start < m for s, m in zip(mov_block_coords,
+                                                  min_overlap)):
+        # a sliver of overlap (e.g. 2 voxels) crashes elastix (segfault)
+        logger.warning('Moving block corresponding to '
+                       f'{_get_block_name(pass_label, blocks_info[0])} '
+                       f'has insufficient overlap {mov_block_coords} '
+                       f'(min {tuple(min_overlap)} voxels)'
+                       ' - skipping alignment')
         mov_block = None
     else:
         mov_block = _read_imagedata_block(mov_block_coords, mov, mov_block_reader)
@@ -2106,36 +2130,14 @@ def _compose_fields_block(block_coords, block_index=None, fields=None,
 # -------------------------------------------------------------------------
 
 
-def default_pass_geometry_from_config(config, context='local_align'):
+def _min_overlap_per_axis(value, ndim):
     """
-    The top level per-pass defaults: `(processing_size, halo_factor)`.
-
-    `processing_halo_factor` and the pre-existing `block_overlap` /
-    `overlap_factor` mean the same thing (a per-side fraction of the block
-    size), so any of them serves as the default.
+    `min_mov_block_overlap` as a length-`ndim` tuple of voxel counts. None
+    means `MIN_MOV_BLOCK_OVERLAP_VOXELS`; a scalar applies to every axis.
     """
-    context_config = config.get(context) or {}
-    halo_factor = first_not_none(
-        context_config.get('processing_halo_factor'),
-        context_config.get('block_overlap'),
-        context_config.get('overlap_factor'),
-    )
-    size = first_not_none(context_config.get('processing_size'),
-                          context_config.get('block_size'))
-    return size, halo_factor
-
-
-def default_blend_ramp_from_config(config, context='local_align'):
-    """
-    The top level `blend_ramp`, for passes that do not set their own.
-
-    Kept separate from `default_pass_geometry_from_config` rather than added
-    to its tuple: the ramp is not lattice geometry, and widening that return
-    would break its call sites for a value most of them do not want.
-
-    Returns the configured name unvalidated, or `None` when unset -
-    `AlignmentPass.resolved` is where an unknown name is refused, so a pass
-    that overrides it never has to care what the default was.
-    """
-    context_config = config.get(context) or {}
-    return context_config.get('blend_ramp')
+    value = MIN_MOV_BLOCK_OVERLAP_VOXELS if value is None else value
+    arr = np.broadcast_to(np.atleast_1d(np.asarray(value)), (ndim,))
+    if np.any(arr < 0):
+        raise ValueError(
+            f'min_mov_block_overlap must not be negative, got {arr.tolist()}')
+    return tuple(int(v) for v in arr)

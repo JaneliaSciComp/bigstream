@@ -26,7 +26,7 @@ import pydantic.v1.utils as pu
 import yaml
 
 from .blend_ramp import parse_blend_ramp
-from .configure_bigstream import default_bigstream_config_str
+from .configure_bigstream import default_bigstream_config_str, first_not_none
 
 
 logger = logging.getLogger(__name__)
@@ -179,13 +179,6 @@ def blend_halo(halo, size, name=None):
         'volume)'
     )
     return bounded
-
-
-def first_not_none(*values):
-    for v in values:
-        if v is not None:
-            return v
-    return None
 
 
 def _as_int_tuple(value, ndim, name):

@@ -16,14 +16,13 @@ from bigstream.alignment_config import (AlignmentPass,
                                         get_alignment_passes,
                                         load_align_config)
 from bigstream.configure_bigstream import (configure_logging,
+                                           get_default_config_attr,
                                            set_cpu_resources)
 from bigstream.diagnostics import dice_score
 from bigstream.distributed_align import (MAX_WRITE_LOCKS,
                                         DisplacementDiagnostics,
                                         StageBlockWrites,
-                                        blockwise_alignment_pipeline,
-                                        default_blend_ramp_from_config,
-                                        default_pass_geometry_from_config)
+                                        blockwise_alignment_pipeline)
 from bigstream.io_utility import read_block
 from bigstream.level_set import estimate_background
 from bigstream.image_data import (ImageData,
@@ -239,10 +238,11 @@ def _run_global_align(reg_args:RegistrationInputs,
             logger.info('Skip global alignment because no global alignment '
                         'passes or steps were specified.')
             return None
-        _, default_halo_factor = default_pass_geometry_from_config(
-            config, 'global_align')
-        default_blend_ramp = default_blend_ramp_from_config(config,
-                                                            'global_align')
+        default_halo_factor = get_default_config_attr(
+            config, 'processing_halo_factor', 'global_align',
+            attr_aliases=('block_overlap', 'overlap_factor'))
+        default_blend_ramp = get_default_config_attr(config, 'blend_ramp',
+                                                     'global_align')
 
     fix, fix_mask, mov, mov_mask, roi = get_input_images(reg_args)
     if fix.has_data() and mov.has_data():

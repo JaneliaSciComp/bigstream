@@ -25,15 +25,14 @@ import bigstream.io_utility as io_utility
 
 from bigstream.alignment_config import (get_alignment_passes,
                                         load_align_config)
-from bigstream.configure_bigstream import configure_logging
+from bigstream.configure_bigstream import (configure_logging,
+                                           get_default_config_attr)
 from bigstream.configure_dask import (ConfigureWorkerPlugin, load_dask_config)
 from bigstream.distributed_align import (
     MAX_WRITE_LOCKS,
     DisplacementDiagnostics,
     StageBlockWrites,
     blockwise_alignment_pipeline,
-    default_blend_ramp_from_config,
-    default_pass_geometry_from_config,
 )
 from bigstream.distributed_transform import distributed_apply_transform
 from bigstream.image_data import (ImageData,
@@ -309,8 +308,16 @@ def _run_local_alignment(reg_args: RegistrationInputs,
         logger.info('Skip local alignment: no alignment passes and no steps.')
         return True
 
-    default_size, default_halo_factor = default_pass_geometry_from_config(config)
-    default_blend_ramp = default_blend_ramp_from_config(config)
+    default_size = get_default_config_attr(
+        config, 'processing_size', 'local_align',
+        attr_aliases=('block_size',))
+    default_halo_factor = get_default_config_attr(
+        config, 'processing_halo_factor', 'local_align',
+        attr_aliases=('block_overlap', 'overlap_factor'))
+    default_blend_ramp = get_default_config_attr(config, 'blend_ramp',
+                                                   'local_align')
+    min_mov_block_overlap = get_default_config_attr(
+        config, 'min_mov_block_overlap', 'local_align')
 
     if reg_args.processing_size:
         # the CLI takes xyz, everything below here is zyx
@@ -422,6 +429,7 @@ def _run_local_alignment(reg_args: RegistrationInputs,
             error_if_displacement_check_fails,
             not reg_args.norebalance_missing_neighbors,
             stage_block_writes=stage_block_writes,
+            min_mov_block_overlap=min_mov_block_overlap,
         )
         if not align_path:
             logger.info('No aligned output was given, so the moving image '
@@ -488,7 +496,8 @@ def _compute_deform_field(fix_image: ImageData,
                           displacement_diagnostics,
                           error_if_displacement_check_fails,
                           rebalance_for_missing_neighbors,
-                          stage_block_writes=StageBlockWrites.AUTO):
+                          stage_block_writes=StageBlockWrites.AUTO,
+                          min_mov_block_overlap=None):
     """
     Run the passes and write the composed field.
 
@@ -557,6 +566,7 @@ def _compute_deform_field(fix_image: ImageData,
         max_cluster_jobs=max_cluster_jobs,
         max_write_locks=max_write_locks,
         rebalance_for_missing_neighbors=rebalance_for_missing_neighbors,
+        min_mov_block_overlap=min_mov_block_overlap,
         displacement_diagnostics=displacement_diagnostics,
         error_if_displacement_check_fails=error_if_displacement_check_fails,
         start_pass=resume_from_pass or 1,

@@ -27,6 +27,7 @@ import bigstream.distributed_align as da
 import bigstream.distributed_io_utility as diu
 
 from bigstream.blend_ramp import blend_ramp_weights
+from bigstream.configure_bigstream import get_default_config_attr
 from bigstream.align_constraints import blend_safe_displacement_bound
 from bigstream.distributed_io_utility import (
     lock_cell_keys,
@@ -45,8 +46,6 @@ from bigstream.distributed_align import (
     _BlockLattice,
     _axis_block_starts,
     _compose_fields_block,
-    default_blend_ramp_from_config,
-    default_pass_geometry_from_config,
     _get_transform_weights,
     _overlapping_block_lock_keys,
     _parse_displacement_diagnostics,
@@ -88,7 +87,11 @@ def test_alignment_steps_rejects_multi_key_entries():
 def test_config_parses_into_two_passes():
     with open('tests/configs/bigstream_config.yml') as f:
         config = yaml.safe_load(f)
-    size, halo_factor = default_pass_geometry_from_config(config)
+    size = get_default_config_attr(config, 'processing_size', 'local_align',
+                                   attr_aliases=('block_size',))
+    halo_factor = get_default_config_attr(
+        config, 'processing_halo_factor', 'local_align',
+        attr_aliases=('block_overlap', 'overlap_factor'))
     passes = _alignment_passes_from_config(config, 'local_align')
 
     assert len(passes) == 2
@@ -150,7 +153,7 @@ def test_blend_ramp_default_and_per_pass_override():
     every pass inherits, and a per-pass override that wins.
     """
     config = yaml.safe_load(BLEND_RAMP_CONFIG)
-    default_ramp = default_blend_ramp_from_config(config)
+    default_ramp = get_default_config_attr(config, 'blend_ramp', 'local_align')
     assert default_ramp == 'cosine'
 
     passes = _alignment_passes_from_config(config, 'local_align')
@@ -166,10 +169,10 @@ def test_blend_ramp_default_and_per_pass_override():
 def test_blend_ramp_unset_everywhere_is_linear():
     config = yaml.safe_load(BLEND_RAMP_CONFIG.replace(
         '    blend_ramp: cosine\n', '', 1))
-    assert default_blend_ramp_from_config(config) is None
+    assert get_default_config_attr(config, 'blend_ramp', 'local_align') is None
     resolved = _alignment_passes_from_config(config, 'local_align')[0].resolved(
         3, default_processing_size=(64, 64, 64), default_halo_factor=0.25,
-        default_blend_ramp=default_blend_ramp_from_config(config))
+        default_blend_ramp=get_default_config_attr(config, 'blend_ramp', 'local_align'))
     assert resolved.blend_ramp == 'linear'
 
 
@@ -177,7 +180,7 @@ def test_blend_ramp_is_linear_in_the_shared_test_config():
     """The config every other test here uses must stay on the default path."""
     with open('tests/configs/bigstream_config.yml') as f:
         config = yaml.safe_load(f)
-    assert default_blend_ramp_from_config(config) is None
+    assert get_default_config_attr(config, 'blend_ramp', 'local_align') is None
 
 
 def test_unknown_blend_ramp_is_refused_when_the_pass_resolves():
@@ -567,6 +570,8 @@ def test_context_halo_crops_back_to_the_right_voxels(cluster_client,
         cluster_client,
         processing_size=(16, 16, 16),
         processing_halo_factor=halo_factor,
+        # the toy volume's edge blocks are thinner than the default minimum
+        min_mov_block_overlap=1,
         deformfield_final_result=output,
     )
     expected = np.stack(np.indices(shape), axis=-1).astype(np.float32)
@@ -1061,6 +1066,8 @@ def test_roi_selects_blocks_without_moving_them(cluster_client,
                            processing_offset=(4, 4, 4))],
             cluster_client,
             processing_size=(16, 16, 16), processing_halo_factor=0.25,
+            # the toy volume's edge blocks are thinner than the default minimum
+            min_mov_block_overlap=1,
             roi=roi, deformfield_final_result=output,
         )
         return output
@@ -1072,6 +1079,60 @@ def test_roi_selects_blocks_without_moving_them(cluster_client,
     # blocks with exactly the same weights
     assert np.array_equal(full[:32], restricted[:32])
     assert not np.array_equal(full[32:], restricted[32:])
+
+
+@pytest.mark.parametrize('min_overlap, edge_aligned', [
+    (None, False),      # the default (16) skips the 11 voxel edge crop
+    (12, False),
+    (11, True),
+    ((1, 16, 16), True),
+])
+def test_min_mov_block_overlap_skips_thin_moving_crops(cluster_client,
+                                                       monkeypatch,
+                                                       min_overlap,
+                                                       edge_aligned):
+    """
+    The last z block of a 40 voxel volume on a 16 voxel lattice with a 4
+    voxel halo reads 28..40, so its moving crop is 11 voxels thick (the crop
+    stops one short of the extent). A crop thinner than
+    `min_mov_block_overlap` on any axis must be skipped - its field left at
+    zero - rather than handed to the alignment, where elastix segfaults on
+    a sliver.
+    """
+    _patch_alignment_pipeline(monkeypatch, _fake_alignment_pipeline)
+    shape = (40, 48, 48)
+    rng = np.random.default_rng(1234)
+    fix_image = ImageData(image_arraydata=rng.random(shape, dtype=np.float32),
+                          read_attrs=False)
+    mov_image = ImageData(image_arraydata=rng.random(shape, dtype=np.float32),
+                          read_attrs=False)
+    spacing = np.array([1.0, 1.0, 1.0])
+    output = np.zeros(shape + (3,), dtype=np.float32)
+    assert blockwise_alignment_pipeline(
+        fix_image, spacing, mov_image, spacing,
+        [AlignmentPass(alignment_steps=[('deform', {})])],
+        cluster_client,
+        processing_size=(16, 16, 16), processing_halo_factor=0.25,
+        min_mov_block_overlap=min_overlap,
+        deformfield_final_result=output,
+    )
+    # voxels 36.. are written only by the last z block (its neighbour's
+    # halo ends at 36)
+    assert np.any(output[:32])
+    assert np.any(output[36:]) == edge_aligned
+
+
+def test_min_mov_block_overlap_is_read_from_the_config():
+    config = {'local_align': {'min_mov_block_overlap': [4, 16, 16]}}
+    assert get_default_config_attr(config, 'min_mov_block_overlap',
+                                   'local_align') == [4, 16, 16]
+    assert get_default_config_attr({}, 'min_mov_block_overlap',
+                                   'local_align') is None
+    assert da._min_overlap_per_axis(None, 3) == (16, 16, 16)
+    assert da._min_overlap_per_axis(8, 3) == (8, 8, 8)
+    assert da._min_overlap_per_axis([4, 16, 16], 3) == (4, 16, 16)
+    with pytest.raises(ValueError):
+        da._min_overlap_per_axis(-1, 3)
 
 
 # --------------------------------------------------------------------------

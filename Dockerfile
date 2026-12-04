@@ -1,7 +1,7 @@
 # pixi environment baked into the image: `default`, or `fireants` for the
 # FireANTs step (adds torch + fireants), e.g. --build-arg PIXI_ENV=fireants
 ARG PIXI_ENV=default
-ARG GIT_HASH=43d43d4
+ARG GIT_HASH=1d4482c
 
 FROM ghcr.io/janeliascicomp/dask:2026.6.0-py12-ol9 AS builder
 ARG PIXI_ENV

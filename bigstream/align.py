@@ -1340,6 +1340,7 @@ def affine_align(
     static_transform_list=[],
     default=None,
     final_metric_check=True,
+    initial_metric_threshold=None,
     context='',
     **kwargs,
 ):
@@ -1459,6 +1460,29 @@ def affine_align(
         value is better than the initial metric value. Otherwise it will return the default.
         If this flag is False, then the optimized transform is returned regardless.
 
+    initial_metric_threshold : non-negative float (default: None)
+        Skip the optimization and return the identity transform when the
+        metric evaluated before optimization is too weak to trust, i.e. when
+        `|initial_metric| < initial_metric_threshold`. None (the default)
+        disables the check.
+
+        ITK metrics are minimized, and for the similarity metrics (MMI,
+        ANTS correlation) a stronger match is a more negative value, while
+        0 means the images share no information. The magnitude is what
+        measures how much signal the fit has to work with, so that is what
+        is compared - e.g. 0.03 rejects a block whose initial MMI is -0.015
+        and keeps one at -0.1.
+
+        The case this exists for is a block where one image is nearly
+        featureless (very dim tissue): the metric surface is flat, the
+        optimizer drifts onto unrelated structure, and the result still
+        passes `final_metric_check` because the metric did improve - from
+        almost nothing. Returning identity keeps whatever the static
+        transforms (e.g. a global alignment) already provide.
+
+        Not meaningful for MeanSquares, whose values are non-negative and
+        smaller is better.
+
 
     **kwargs : any additional arguments
         Passed to `configure_irm`
@@ -1474,6 +1498,9 @@ def affine_align(
     initial_fix_shape = fix.shape
     initial_fix_spacing = np.asarray(fix_spacing, dtype=np.float64)
     max_displacement = validate_affine_displacement_bound(max_displacement, fix.ndim)
+    if initial_metric_threshold is not None and not initial_metric_threshold >= 0:
+        raise ValueError(('initial_metric_threshold must be None or a '
+                          f'non-negative number, got {initial_metric_threshold}'))
 
     # determine the correct default
     if default is None:
@@ -1587,6 +1614,15 @@ def affine_align(
     # execute alignment, for any exceptions return default
     try:
         initial_metric_value = irm.MetricEvaluate(fix, mov)
+        if (initial_metric_threshold is not None and
+                abs(initial_metric_value) < initial_metric_threshold):
+            logger.warning((
+                f'{context} Affine align skipped: initial metric '
+                f'{initial_metric_value} is weaker than the threshold '
+                f'(|initial metric| < {initial_metric_threshold}); '
+                'returning identity'
+            ))
+            return np.eye(ndims + 1)
         irm.Execute(fix, mov)
         final_metric_value = irm.MetricEvaluate(fix, mov)
     except Exception as e:

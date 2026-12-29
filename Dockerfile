@@ -23,7 +23,7 @@ COPY conda-env.yaml .
 RUN mamba env update -n base -f conda-env.yaml
 
 # install bigstream
-COPY scripts scripts
+COPY launchers launchers
 COPY bigstream bigstream
 COPY *.py .
 COPY *.md .
